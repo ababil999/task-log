@@ -1,0 +1,188 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Task Log</title>
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#1f6f5c">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icon-192.png">
+<link rel="apple-touch-icon" href="icon-192.png">
+<style>
+:root{--bg:#f5f7f6;--surface:#fff;--ink:#16211d;--muted:#5d6b65;--line:#dbe2de;--accent:#1f6f5c;--accent-ink:#fff;--done:#8a9791;--warn:#b4531a;color-scheme:light;
+  padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}
+@media (prefers-color-scheme:dark){:root{--bg:#101614;--surface:#18211e;--ink:#e8efec;--muted:#98a8a1;--line:#2a3733;--accent:#4cc4a4;--accent-ink:#0b1210;--done:#6b7a74;--warn:#f0a070;color-scheme:dark}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 system-ui,"Segoe UI",Roboto,sans-serif}
+main{max-width:640px;margin:0 auto;padding:22px 18px 80px}
+#date{font-size:1.35rem;font-weight:700}
+#time{font-size:1.35rem;font-weight:600;color:var(--accent);font-variant-numeric:tabular-nums;margin-bottom:18px}
+.group{font-size:.8rem;font-weight:700;color:var(--muted);margin:14px 0 10px}
+.block{margin-bottom:16px}
+.head{display:flex;align-items:center;gap:10px;margin-bottom:6px}
+.head h2{flex:1;margin:0;font-size:1.05rem}
+.head h2.warn{color:var(--warn)}
+.count{font-size:.85rem;color:var(--muted)}
+.plus{background:none;border:0;color:var(--accent);font-size:1.7rem;line-height:1;padding:0 6px;cursor:pointer}
+.card{background:var(--surface);border:1px solid var(--line);border-radius:12px;overflow:hidden}
+.row{display:flex;align-items:center;gap:12px;padding:12px 14px;border-bottom:1px solid var(--line)}
+.row:last-child{border-bottom:0}
+.row input[type=checkbox]{width:22px;height:22px;accent-color:var(--accent);flex:none}
+.row label{flex:1;overflow-wrap:anywhere}
+.row.done label{color:var(--done);text-decoration:line-through}
+.more{background:none;border:0;color:var(--muted);font-size:1.5rem;line-height:1;padding:2px 8px;cursor:pointer}
+.empty{padding:14px;text-align:center;color:var(--muted)}
+.add{width:100%;border:0;background:transparent;color:var(--ink);font:inherit;padding:14px;outline:none}
+.clear{display:block;margin:10px auto 0;background:none;border:0;color:var(--muted);text-decoration:underline;font:inherit;cursor:pointer}
+#overlay{position:fixed;inset:0;background:rgba(0,0,0,.5);display:none;align-items:flex-end;justify-content:center;z-index:5}
+#overlay.open{display:flex}
+.sheet{background:var(--surface);width:100%;max-width:640px;border-radius:18px 18px 0 0;padding:18px 18px calc(24px + env(safe-area-inset-bottom,0px));max-height:80vh;overflow:auto}
+.sheet h3{margin:0 0 2px;font-size:1.05rem}
+.sheet p{margin:0 0 6px;color:var(--muted);font-size:.85rem}
+.opt{display:block;width:100%;text-align:left;background:none;border:0;border-bottom:1px solid var(--line);color:var(--ink);font:inherit;padding:13px 0;cursor:pointer}
+.opt.cur{color:var(--accent);font-weight:700}
+.opt.del{color:var(--warn);border-bottom:0}
+:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+</style>
+</head>
+<body>
+<main>
+  <div id="date"></div>
+  <div id="time"></div>
+  <div id="app"></div>
+  <button class="clear" id="clear" type="button">Remove completed tasks</button>
+</main>
+<div id="overlay"><div class="sheet" id="sheet"></div></div>
+
+<script>
+(function () {
+  var KEY = 'task-log:v2';
+  var tasks = [];
+  try { tasks = JSON.parse(localStorage.getItem(KEY) || '[]'); } catch (e) { tasks = []; }
+  if (!Array.isArray(tasks)) tasks = [];
+  function save() { try { localStorage.setItem(KEY, JSON.stringify(tasks)); } catch (e) {} }
+
+  function pad(n) { return n < 10 ? '0' + n : '' + n; }
+  function toKey(d) { return d.getFullYear() + '-' + pad(d.getMonth() + 1) + '-' + pad(d.getDate()); }
+  function fromKey(k) { var p = k.split('-').map(Number); return new Date(p[0], p[1] - 1, p[2]); }
+  function addDays(d, n) { var c = new Date(d.getFullYear(), d.getMonth(), d.getDate()); c.setDate(c.getDate() + n); return c; }
+  function mondayOf(d) { return addDays(d, -((d.getDay() + 6) % 7)); }
+
+  function buildDays(today) {
+    var monday = mondayOf(today), last = addDays(monday, 13), nextMonday = addDays(monday, 7), out = [];
+    for (var d = today; d <= last; d = addDays(d, 1)) {
+      var diff = Math.round((d - today) / 86400000);
+      out.push({
+        key: toKey(d),
+        label: diff === 0 ? 'Today' : diff === 1 ? 'Tomorrow' : d.toLocaleDateString(undefined, { weekday: 'long', day: 'numeric', month: 'short' }),
+        group: d < nextMonday ? 'This week' : 'Next week'
+      });
+    }
+    return out;
+  }
+
+  var app = document.getElementById('app'), overlay = document.getElementById('overlay'), sheet = document.getElementById('sheet');
+  var dateEl = document.getElementById('date'), timeEl = document.getElementById('time');
+  var addingFor = null, lastDay = toKey(new Date());
+
+  function el(tag, cls, text) { var e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; }
+
+  function taskRow(t) {
+    var row = el('div', 'row' + (t.done ? ' done' : ''));
+    var cb = el('input'); cb.type = 'checkbox'; cb.id = 't' + t.id; cb.checked = !!t.done;
+    cb.addEventListener('change', function () { t.done = cb.checked; save(); render(); });
+    var lb = el('label', null, t.title); lb.htmlFor = cb.id;
+    var more = el('button', 'more', '\u22EF'); more.type = 'button';
+    more.setAttribute('aria-label', 'Move or delete: ' + t.title);
+    more.addEventListener('click', function () { openSheet(t); });
+    row.appendChild(cb); row.appendChild(lb); row.appendChild(more);
+    return row;
+  }
+
+  function addTask(date, title) {
+    title = title.trim();
+    if (title) tasks.push({ id: Date.now() + '' + Math.floor(Math.random() * 1000), title: title, date: date, done: false });
+    addingFor = null; save(); render();
+  }
+
+  function render() {
+    var today = toKey(new Date()), days = buildDays(fromKey(today));
+    app.innerHTML = '';
+
+    var overdue = tasks.filter(function (t) { return t.date < today && !t.done; })
+      .sort(function (a, b) { return a.date < b.date ? -1 : 1; });
+    if (overdue.length) {
+      var ob = el('div', 'block'), oh = el('div', 'head');
+      oh.appendChild(el('h2', 'warn', 'Unfinished from earlier'));
+      ob.appendChild(oh);
+      var oc = el('div', 'card');
+      overdue.forEach(function (t) { oc.appendChild(taskRow(t)); });
+      ob.appendChild(oc); app.appendChild(ob);
+    }
+
+    var lastGroup = '', focusInput = null;
+    days.forEach(function (day) {
+      if (day.group !== lastGroup) { app.appendChild(el('div', 'group', day.group)); lastGroup = day.group; }
+      var items = tasks.filter(function (t) { return t.date === day.key; });
+      var done = items.filter(function (t) { return t.done; }).length;
+      var block = el('div', 'block'), head = el('div', 'head');
+      head.appendChild(el('h2', null, day.label));
+      head.appendChild(el('span', 'count', items.length ? done + ' of ' + items.length + ' done' : ''));
+      var plus = el('button', 'plus', '+'); plus.type = 'button';
+      plus.setAttribute('aria-label', 'Add task to ' + day.label);
+      plus.addEventListener('click', function () { addingFor = day.key; render(); });
+      head.appendChild(plus); block.appendChild(head);
+
+      var card = el('div', 'card');
+      items.forEach(function (t) { card.appendChild(taskRow(t)); });
+      if (addingFor === day.key) {
+        var inp = el('input', 'add'); inp.type = 'text'; inp.placeholder = 'Add a task, then press Enter'; inp.maxLength = 140;
+        inp.setAttribute('aria-label', 'New task for ' + day.label);
+        inp.addEventListener('keydown', function (ev) { if (ev.key === 'Enter') addTask(day.key, inp.value); });
+        inp.addEventListener('blur', function () { if (addingFor === day.key) addTask(day.key, inp.value); });
+        card.appendChild(inp); focusInput = inp;
+      } else if (!items.length) {
+        card.appendChild(el('div', 'empty', 'No tasks'));
+      }
+      block.appendChild(card); app.appendChild(block);
+    });
+    if (focusInput) focusInput.focus();
+  }
+
+  function openSheet(t) {
+    var days = buildDays(fromKey(toKey(new Date())));
+    sheet.innerHTML = '';
+    sheet.appendChild(el('h3', null, t.title));
+    sheet.appendChild(el('p', null, 'Move to'));
+    days.forEach(function (d) {
+      var b = el('button', 'opt' + (d.key === t.date ? ' cur' : ''), d.label + (d.group === 'Next week' ? ' (next week)' : ''));
+      b.type = 'button';
+      b.addEventListener('click', function () { t.date = d.key; save(); closeSheet(); render(); });
+      sheet.appendChild(b);
+    });
+    var del = el('button', 'opt del', 'Delete task'); del.type = 'button';
+    del.addEventListener('click', function () { tasks = tasks.filter(function (x) { return x !== t; }); save(); closeSheet(); render(); });
+    sheet.appendChild(del);
+    overlay.classList.add('open');
+  }
+  function closeSheet() { overlay.classList.remove('open'); }
+  overlay.addEventListener('click', function (ev) { if (ev.target === overlay) closeSheet(); });
+
+  document.getElementById('clear').addEventListener('click', function () {
+    tasks = tasks.filter(function (t) { return !t.done; }); save(); render();
+  });
+
+  function tick() {
+    var now = new Date();
+    dateEl.textContent = now.toLocaleDateString(undefined, { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' });
+    timeEl.textContent = now.toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+    var k = toKey(now);
+    if (k !== lastDay) { lastDay = k; render(); }
+  }
+
+  tick(); render(); setInterval(tick, 1000);
+  if ('serviceWorker' in navigator) { window.addEventListener('load', function () { navigator.serviceWorker.register('sw.js').catch(function () {}); }); }
+})();
+</script>
+</body>
+</html>
